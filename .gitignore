@@ -1,0 +1,30 @@
+# Local environments and developer settings
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.DS_Store
+__MACOSX/
+._*
+
+# Python and tooling
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Local input, generated indexes, query results and model weights
+/data/
+/intra_tests/
+/moulinette*
+*.safetensors
+*.gguf
+*.bin
+*.zip
