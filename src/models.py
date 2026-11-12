@@ -45,3 +45,31 @@ class RagDataset(BaseModel):
     """A dataset of questions."""
 
     rag_questions: list[AnsweredQuestion | UnansweredQuestion]
+
+
+class MinimalSearchResults(BaseModel):
+    """Ranked sources retrieved for one question."""
+
+    question_id: str
+    question: str
+    retrieved_sources: list[MinimalSource]
+
+
+class MinimalAnswer(MinimalSearchResults):
+    """Retrieved sources plus the generated answer."""
+
+    answer: str
+
+
+class StudentSearchResults(BaseModel):
+    """Output file of a search run."""
+
+    search_results: list[MinimalSearchResults]
+    k: int
+
+
+class StudentSearchResultsAndAnswer(BaseModel):
+    """Output file of an answer run."""
+
+    search_results: list[MinimalAnswer]
+    k: int
