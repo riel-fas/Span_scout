@@ -1,0 +1,116 @@
+"""Split source files into character spans of bounded size.
+
+Every strategy produces *cut points*: offsets where a chunk may start, each
+with a level (lower is a better place to cut). ``split`` then walks the file
+once, always choosing the best cut that fits in the size limit.
+"""
+
+import ast
+import bisect
+import re
+import warnings
+from dataclasses import dataclass
+
+MAX_CHUNK_SIZE = 2000
+
+# Same line terminators as the Python tokenizer (str.splitlines knows more).
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
+_HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.+)")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+
+_DEFINITION = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+@dataclass(frozen=True)
+class Section:
+    """A named region (class, function or heading) used for ranking."""
+
+    start: int
+    end: int
+    name: str
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """A half-open span of the original text and its enclosing names."""
+
+    start: int
+    end: int
+    titles: tuple[str, ...]
+
+
+def _line_starts(text: str) -> list[int]:
+    """Return the offset of the first character of every line."""
+    return [match.start() for match in _LINE.finditer(text)]
+
+
+def _add(cuts: dict[int, int], offset: int, level: int) -> None:
+    """Record a cut point, keeping the best (lowest) level."""
+    cuts[offset] = min(level, cuts.get(offset, level))
+
+
+def _plain_cuts(text: str, lines: list[int]) -> dict[int, int]:
+    """Cut points for any text: after blank lines, then at any line."""
+    cuts: dict[int, int] = {}
+    blank = False
+    for start, end in zip(lines, lines[1:] + [len(text)]):
+        _add(cuts, start, 2 if blank else 3)
+        blank = not text[start:end].strip()
+    return cuts
+
+
+def split(
+    text: str,
+    cuts: dict[int, int],
+    max_size: int,
+    breaks: list[int] | None = None,
+) -> list[tuple[int, int]]:
+    """Partition ``text`` into spans of at most ``max_size`` characters.
+
+    A span never crosses one of the sorted ``breaks``. Otherwise, among cuts
+    between a quarter of the limit and the limit, take the best level and,
+    at that level, the farthest. With no cut available (one giant line) cut
+    exactly at the limit, which always makes progress.
+    """
+    offsets = sorted(cuts)
+    breaks = breaks or []
+    spans: list[tuple[int, int]] = []
+    start = 0
+    while start < len(text):
+        following = bisect.bisect_right(breaks, start)
+        stop = breaks[following] if following < len(breaks) else len(text)
+        end = stop
+        if stop - start > max_size:
+            low = bisect.bisect_right(offsets, start + max_size // 4)
+            high = bisect.bisect_right(offsets, start + max_size)
+            if low == high:
+                low = bisect.bisect_right(offsets, start)
+            end = start + max_size
+            if low < high:
+                end = min(offsets[low:high], key=lambda o: (cuts[o], -o))
+        spans.append((start, end))
+        start = end
+    return spans
+
+
+def chunk_text(text: str, suffix: str, max_size: int) -> list[Chunk]:
+    """Chunk a file with the strategy matching its suffix."""
+    if not 1 <= max_size <= MAX_CHUNK_SIZE:
+        raise ValueError(f"chunk size must be in 1..{MAX_CHUNK_SIZE}")
+    lines = _line_starts(text)
+    breaks: list[int] = []
+
+    sections: list[Section] = []
+    cuts = _plain_cuts(text, lines)
+    # Aim below the ceiling: a short reference span inside a long chunk falls
+    # under the 0.05 IoU needed to count as found (2000 gives 1500).
+    target = max(1, max_size * 3 // 4)
+    return [
+        Chunk(
+            start,
+            end,
+            tuple(s.name for s in sections if s.start < end and start < s.end),
+        )
+        for start, end in split(text, cuts, target, breaks)
+        if not text[start:end].isspace()
+    ]
