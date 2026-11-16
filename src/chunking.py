@@ -59,6 +59,40 @@ def _plain_cuts(text: str, lines: list[int]) -> dict[int, int]:
     return cuts
 
 
+def _python_structure(
+    text: str, lines: list[int]
+) -> tuple[dict[int, int], list[Section]]:
+    """Cut points and sections from the syntax tree, if the file parses."""
+    cuts = _plain_cuts(text, lines)
+    sections: list[Section] = []
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return cuts, sections
+
+    def visit(nodes: list[ast.stmt], depth: int) -> None:
+        """Walk definitions; only line numbers are used, never columns."""
+        for node in nodes:
+            if not isinstance(node, _DEFINITION):
+                continue
+            first = min(
+                [node.lineno] + [d.lineno for d in node.decorator_list]
+            )
+            start = lines[first - 1]
+            last = node.end_lineno or node.lineno
+            end = lines[last] if last < len(lines) else len(text)
+            _add(cuts, start, min(depth, 1))
+            if end < len(text):
+                _add(cuts, end, min(depth, 1))
+            sections.append(Section(start, end, node.name))
+            visit(node.body, depth + 1)
+
+    visit(tree.body, 0)
+    return cuts, sections
+
+
 def split(
     text: str,
     cuts: dict[int, int],
@@ -99,9 +133,10 @@ def chunk_text(text: str, suffix: str, max_size: int) -> list[Chunk]:
         raise ValueError(f"chunk size must be in 1..{MAX_CHUNK_SIZE}")
     lines = _line_starts(text)
     breaks: list[int] = []
-
-    sections: list[Section] = []
-    cuts = _plain_cuts(text, lines)
+    if suffix == ".py":
+        cuts, sections = _python_structure(text, lines)
+    else:
+        cuts, sections = _plain_cuts(text, lines), []
     # Aim below the ceiling: a short reference span inside a long chunk falls
     # under the 0.05 IoU needed to count as found (2000 gives 1500).
     target = max(1, max_size * 3 // 4)
