@@ -93,6 +93,43 @@ def _python_structure(
     return cuts, sections
 
 
+def _markdown_structure(
+    text: str, lines: list[int]
+) -> tuple[dict[int, int], list[Section]]:
+    """Cut at headings (level 0) and around fenced blocks (level 1)."""
+    cuts = _plain_cuts(text, lines)
+    headings: list[tuple[int, int, str]] = []
+    fence = ""
+    for start, end in zip(lines, lines[1:] + [len(text)]):
+        line = text[start:end]
+        opened = _FENCE.match(line)
+        if fence:
+            cuts[start] = 3  # blank lines inside a block are not paragraphs
+            closes = opened and opened.group(1).startswith(fence)
+            if closes and not line.strip().strip(fence[0]):
+                fence = ""
+                if end < len(text):
+                    _add(cuts, end, 1)
+            continue
+        if opened:
+            fence = opened.group(1)
+            _add(cuts, start, 1)
+            continue
+        heading = _HEADING.match(line)
+        if heading:
+            _add(cuts, start, 0)
+            headings.append(
+                (start, len(heading.group(1)), heading.group(2).strip())
+            )
+    sections = []
+    for index, (start, depth, name) in enumerate(headings):
+        end = next(
+            (s for s, d, _ in headings[index + 1:] if d <= depth), len(text)
+        )
+        sections.append(Section(start, end, name))
+    return cuts, sections
+
+
 def split(
     text: str,
     cuts: dict[int, int],
@@ -135,6 +172,10 @@ def chunk_text(text: str, suffix: str, max_size: int) -> list[Chunk]:
     breaks: list[int] = []
     if suffix == ".py":
         cuts, sections = _python_structure(text, lines)
+    elif suffix in (".md", ".mdx"):
+        cuts, sections = _markdown_structure(text, lines)
+        # A new heading is a new topic: never pack across it.
+        breaks = [section.start for section in sections]
     else:
         cuts, sections = _plain_cuts(text, lines), []
     # Aim below the ceiling: a short reference span inside a long chunk falls
