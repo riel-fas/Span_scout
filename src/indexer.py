@@ -101,3 +101,21 @@ def scan(
         except OSError:
             skipped["unreadable"] += 1
     return contents, skipped
+
+
+def chunk_file(path: str, text: str, max_size: int) -> list[ChunkRecord]:
+    """Chunk one file and count the terms of each chunk.
+
+    Path and symbol/heading names are counted with the body; they influence
+    ranking but are never part of the exported span.
+    """
+    records = []
+    path_terms = tokenize(path.removeprefix("data/raw/"))
+    for chunk in chunk_text(text, Path(path).suffix.lower(), max_size):
+        terms = Counter(tokenize(text[chunk.start:chunk.end]))
+        terms.update(path_terms)
+        terms.update(tokenize(" ".join(chunk.titles)))
+        records.append(
+            ChunkRecord(start=chunk.start, end=chunk.end, terms=dict(terms))
+        )
+    return records
