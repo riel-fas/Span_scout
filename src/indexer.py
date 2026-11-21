@@ -119,3 +119,58 @@ def chunk_file(path: str, text: str, max_size: int) -> list[ChunkRecord]:
             ChunkRecord(start=chunk.start, end=chunk.end, terms=dict(terms))
         )
     return records
+
+
+def build_index(
+    raw_directory: str,
+    processed_directory: str,
+    max_chunk_size: int = MAX_CHUNK_SIZE,
+    previous: Index | None = None,
+) -> tuple[Index, dict[str, int]]:
+    """Build and save the index, reusing unchanged files of ``previous``."""
+    raw_directory = project_path(Path(raw_directory))
+    contents, skipped = scan(raw_directory, verbose=True)
+    if previous and (
+        previous.version != INDEX_VERSION
+        or previous.max_chunk_size != max_chunk_size
+    ):
+        previous = None
+    old = previous.files if previous else {}
+    files: dict[str, FileRecord] = {}
+    report = Counter(added=0, changed=0, unchanged=0)
+    for path, data in tqdm(contents.items(), desc="Indexing", unit="file"):
+        digest = hashlib.sha256(data).hexdigest()
+        record = old.get(path)
+        if record and record.sha256 == digest:
+            report["unchanged"] += 1
+        else:
+            text = _decode(data)
+            if text is None:
+                skipped["binary or not UTF-8"] += 1
+                tqdm.write(
+                    f"skipped {path}: binary or not UTF-8", file=sys.stderr
+                )
+                chunks = []
+            else:
+                chunks = chunk_file(path, text, max_chunk_size)
+            report["changed" if record else "added"] += 1
+            record = FileRecord(sha256=digest, chunks=chunks)
+        files[path] = record
+    if not any(record.chunks for record in files.values()):
+        raise RagError(f"nothing to index under {raw_directory}")
+    index = Index(
+        version=INDEX_VERSION,
+        max_chunk_size=max_chunk_size,
+        raw_directory=raw_directory,
+        files=files,
+    )
+    write_atomic(
+        Path(processed_directory, INDEX_FILE),
+        json.dumps(index.model_dump(), separators=(",", ":")).encode(),
+    )
+    report["removed"] = len(set(old) - set(files))
+    report["chunks"] = sum(len(f.chunks) for f in files.values())
+    report["files"] = len(files)
+    for reason, count in sorted(skipped.items()):
+        tqdm.write(f"skipped {count} file(s): {reason}", file=sys.stderr)
+    return index, dict(report)
