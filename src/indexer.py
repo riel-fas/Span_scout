@@ -174,3 +174,40 @@ def build_index(
     for reason, count in sorted(skipped.items()):
         tqdm.write(f"skipped {count} file(s): {reason}", file=sys.stderr)
     return index, dict(report)
+
+
+def read_index_bytes(processed_directory: str) -> bytes:
+    """Return the raw index file."""
+    path = Path(processed_directory, INDEX_FILE)
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise RagError(
+            f"no index at {path}: run 'uv run python -m src index'"
+        ) from error
+
+
+def parse_index(data: bytes) -> Index:
+    """Validate the index file."""
+    try:
+        index = Index.model_validate_json(data)
+    except ValidationError as error:
+        raise RagError("corrupt index: run the index command") from error
+    if index.version != INDEX_VERSION:
+        raise RagError("incompatible index version: run the index command")
+    return index
+
+
+def hashes(index: Index) -> dict[str, str]:
+    """Return the content hash of every indexed file."""
+    return {path: record.sha256 for path, record in index.files.items()}
+
+
+def check_fresh(raw_directory: str, expected: dict[str, str]) -> None:
+    """Fail if the corpus changed since the index was built."""
+    contents, _ = scan(raw_directory)
+    current = {p: hashlib.sha256(d).hexdigest() for p, d in contents.items()}
+    if current != expected:
+        raise RagError(
+            "stale index: the corpus changed, run the index command"
+        )
