@@ -39,3 +39,49 @@ def load_bm25(processed_directory: str, fingerprint: str) -> BM25:
     }
     write_atomic(path, marshal.dumps(state))
     return retriever
+
+
+class QueryCache:
+    """Persisted map from (mode, k, query) to ranked chunk ids."""
+
+    def __init__(
+        self, processed_directory: str, fingerprint: str, ranking: str
+    ) -> None:
+        """Load entries made with the same index; drop the others.
+
+        ``ranking`` describes the ranking parameters, so changing one of
+        them never returns an old result.
+        """
+        self.ranking = ranking
+        self.path = Path(processed_directory, QUERY_FILE)
+        self.fingerprint = fingerprint
+        self.entries: dict[str, list[int]] = {}
+        self.hits = 0
+        self.misses = 0
+        try:
+            stored = json.loads(self.path.read_bytes())
+            if stored["fingerprint"] == fingerprint:
+                self.entries = dict(stored["entries"])
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+
+    def key(self, mode: str, k: int, query: str) -> str:
+        """Hash everything that determines a result."""
+        data = json.dumps([self.ranking, mode, k, query]).encode()
+        return hashlib.sha256(data).hexdigest()
+
+    def get(self, mode: str, k: int, query: str) -> list[int] | None:
+        """Return a cached ranking, counting hits and misses."""
+        ids = self.entries.get(self.key(mode, k, query))
+        self.hits += ids is not None
+        self.misses += ids is None
+        return ids
+
+    def put(self, mode: str, k: int, query: str, ids: list[int]) -> None:
+        """Remember a ranking until ``save`` writes it."""
+        self.entries[self.key(mode, k, query)] = ids
+
+    def save(self) -> None:
+        """Persist the cache."""
+        data = {"fingerprint": self.fingerprint, "entries": self.entries}
+        write_atomic(self.path, json.dumps(data).encode())
