@@ -54,3 +54,60 @@ class Embedder:
         pooled = (hidden * mask).sum(1) / mask.sum(1)
         pooled = self._torch.nn.functional.normalize(pooled, dim=1)
         return np.asarray(pooled.numpy(), dtype=np.float32)
+
+
+def _chunk_texts(index: Index) -> list[str]:
+    """Return chunk texts in the same order as the BM25 chunk ids."""
+    texts = []
+    for path in sorted(index.files):
+        record = index.files[path]
+        if record.chunks:
+            content = read_text(Path(path))
+            for chunk in record.chunks:
+                texts.append(f"{path}\n{content[chunk.start:chunk.end]}")
+    return texts
+
+
+def _stored_vectors(path: Path) -> dict[str, NDArray[np.float32]]:
+    """Return previous vectors by chunk-text hash, if the file is usable."""
+    try:
+        with np.load(path, allow_pickle=False) as data:
+            if str(data["model"]) != EMBEDDING_MODEL:
+                return {}
+            return dict(zip(data["keys"].tolist(), data["vectors"]))
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return {}
+
+
+def build_vectors(
+    index: Index, processed_directory: str, fingerprint: str
+) -> tuple[int, int]:
+    """Embed new chunk texts; return the total and the number embedded.
+
+    Texts are batched by length so that little time is spent on padding,
+    and a chunk whose text did not change keeps its previous vector.
+    """
+    texts = _chunk_texts(index)
+    keys = [hashlib.sha256(text.encode()).hexdigest() for text in texts]
+    path = Path(processed_directory, VECTOR_FILE)
+    known = _stored_vectors(path)
+    todo = sorted(
+        (i for i, key in enumerate(keys) if key not in known),
+        key=lambda i: len(texts[i]),
+    )
+    if todo:
+        embedder = Embedder()
+        for start in tqdm(range(0, len(todo), BATCH), desc="Embedding"):
+            batch = todo[start:start + BATCH]
+            vectors = embedder.embed([texts[i] for i in batch])
+            known.update(zip((keys[i] for i in batch), vectors))
+    buffer = io.BytesIO()
+    np.savez(
+        buffer,
+        vectors=np.stack([known[key] for key in keys]),
+        keys=np.array(keys),
+        fingerprint=np.array(fingerprint),
+        model=np.array(EMBEDDING_MODEL),
+    )
+    write_atomic(path, buffer.getvalue())
+    return len(texts), len(todo)
