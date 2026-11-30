@@ -111,3 +111,30 @@ def build_vectors(
     )
     write_atomic(path, buffer.getvalue())
     return len(texts), len(todo)
+
+
+class SemanticIndex:
+    """Cosine ranking over the persisted vectors."""
+
+    def __init__(self, processed_directory: str, fingerprint: str) -> None:
+        """Load vectors and refuse those of another index."""
+        path = Path(processed_directory, VECTOR_FILE)
+        try:
+            with np.load(path, allow_pickle=False) as data:
+                stored = str(data["fingerprint"])
+                self.vectors = data["vectors"]
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+            raise RagError(
+                f"no usable vectors at {path}: run the semantic_index command"
+            ) from error
+        if stored != fingerprint:
+            raise RagError("stale vectors: run the semantic_index command")
+        self.embedder = Embedder()
+
+    def rank(self, query: str, k: int) -> list[int]:
+        """Return the ids of the ``k`` closest chunks, ties by id."""
+        if not query.strip() or k <= 0:
+            return []
+        scores = self.vectors @ self.embedder.embed([query])[0]
+        order = np.argsort(-scores, kind="stable")[:k]
+        return [int(number) for number in order]
