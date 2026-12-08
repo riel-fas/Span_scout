@@ -114,3 +114,28 @@ class Generator:
             else:
                 break
         return tokens, used
+
+    def answer(self, question: str, snippets: list[tuple[str, str]]) -> str:
+        """Generate an answer; without evidence, say so and skip the model."""
+        if not question.strip() or not snippets:
+            return NO_EVIDENCE
+        tokens, used = self.build_prompt(question, snippets)
+        if not used:
+            return NO_EVIDENCE
+        inputs = self._torch.tensor([tokens])
+        with self._torch.inference_mode():
+            output = self._model.generate(
+                inputs,
+                attention_mask=self._torch.ones_like(inputs),
+                max_new_tokens=self.max_new_tokens,
+                do_sample=False,
+                temperature=None,
+                top_p=None,
+                top_k=None,
+                repetition_penalty=1.1,
+                pad_token_id=self._tokenizer.eos_token_id,
+            )
+        text = self._tokenizer.decode(
+            output[0][len(tokens):], skip_special_tokens=True
+        )
+        return _THINKING.sub("", str(text)).strip() or NO_EVIDENCE
