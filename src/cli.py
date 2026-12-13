@@ -147,6 +147,61 @@ class Cli:
         _show(sources)
         print(f"Saved search results to {save_path}", file=sys.stderr)
 
+    @as_text("dataset_path", "save_directory", "processed_directory",
+             "mode")
+    def search_dataset(
+        self,
+        dataset_path: str,
+        save_directory: str = f"{SEARCH_DIRECTORY}/UnansweredQuestions",
+        k: int = 10,
+        processed_directory: str = PROCESSED_DIRECTORY,
+        mode: str = "bm25",
+        cache: bool = False,
+    ) -> None:
+        """Search every question of a dataset."""
+        _check_k(k)
+        cache = _check_flag("cache", cache)
+        dataset = load_model(dataset_path, RagDataset)
+        searcher = Searcher(processed_directory, mode, cache)
+        results = [
+            MinimalSearchResults(
+                question_id=item.question_id,
+                question=item.question,
+                retrieved_sources=searcher.search(item.question, k),
+            )
+            for item in tqdm(dataset.rag_questions, desc="Searching")
+        ]
+        searcher.close()
+        target = output_path(dataset_path, save_directory)
+        save_model(
+            target,
+            StudentSearchResults(search_results=results, k=k),
+            dataset_path,
+        )
+        if searcher.cache:
+            print(
+                f"query cache: {searcher.cache.hits} hits, "
+                f"{searcher.cache.misses} misses",
+                file=sys.stderr,
+            )
+        print(f"Saved search results to {target}")
+
+    @as_text("results_path", "dataset_path", "student_search_results_path")
+    def evaluate(
+        self,
+        results_path: str = "",
+        dataset_path: str = "",
+        *,
+        student_search_results_path: str = "",
+    ) -> None:
+        """Estimate recall@k against a labeled dataset."""
+        path = _results_path(results_path, student_search_results_path)
+        if not dataset_path:
+            raise RagError("provide --dataset_path")
+        results = load_model(path, StudentSearchResults)
+        dataset = load_model(dataset_path, RagDataset)
+        print("\n".join(evaluate(results, dataset)))
+
 
 def main() -> None:
     """Run the CLI, turning failures into one-line messages."""
