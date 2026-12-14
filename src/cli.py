@@ -186,6 +186,77 @@ class Cli:
             )
         print(f"Saved search results to {target}")
 
+    @as_text("query", "processed_directory", "save_path", "mode",
+             "model_name")
+    def answer(
+        self,
+        query: str,
+        k: int = 5,
+        processed_directory: str = PROCESSED_DIRECTORY,
+        save_path: str = f"{ANSWER_DIRECTORY}/single/answer.json",
+        mode: str = "bm25",
+        model_name: str = MODEL_NAME,
+    ) -> None:
+        """Retrieve context and answer one query."""
+        _check_k(k)
+        searcher = Searcher(processed_directory, mode)
+        question = UnansweredQuestion(question=query)
+        sources = searcher.search(query, k)
+        snippets = read_snippets(sources, searcher.bm25.raw_directory)
+        text = Generator(model_name).answer(query, snippets)
+        result = MinimalAnswer(
+            question_id=question.question_id,
+            question=query,
+            retrieved_sources=sources,
+            answer=text,
+        )
+        save_model(
+            Path(save_path),
+            StudentSearchResultsAndAnswer(search_results=[result], k=k),
+        )
+        print(text)
+        print("\nSources:")
+        _show(sources)
+        print(f"Saved answer to {save_path}", file=sys.stderr)
+
+    @as_text("results_path", "save_directory", "raw_directory",
+             "model_name", "student_search_results_path")
+    def answer_dataset(
+        self,
+        results_path: str = "",
+        save_directory: str = f"{ANSWER_DIRECTORY}/UnansweredQuestions",
+        raw_directory: str = RAW_DIRECTORY,
+        model_name: str = MODEL_NAME,
+        *,
+        student_search_results_path: str = "",
+    ) -> None:
+        """Answer saved search results without retrieving again."""
+        path = _results_path(results_path, student_search_results_path)
+        found = load_model(path, StudentSearchResults)
+        # Validate every source before paying for the model.
+        contexts = [
+            read_snippets(item.retrieved_sources, raw_directory)
+            for item in found.search_results
+        ]
+        print(f"Loaded {len(contexts)} questions", file=sys.stderr)
+        generator = Generator(model_name)
+        answers = [
+            MinimalAnswer(
+                **item.model_dump(),
+                answer=generator.answer(item.question, snippets),
+            )
+            for item, snippets in zip(
+                tqdm(found.search_results, desc="Answering"), contexts
+            )
+        ]
+        target = output_path(path, save_directory)
+        save_model(
+            target,
+            StudentSearchResultsAndAnswer(search_results=answers, k=found.k),
+            path,
+        )
+        print(f"Saved answers to {target}")
+
     @as_text("results_path", "dataset_path", "student_search_results_path")
     def evaluate(
         self,
