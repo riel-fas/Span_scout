@@ -273,6 +273,34 @@ class Cli:
         dataset = load_model(dataset_path, RagDataset)
         print("\n".join(evaluate(results, dataset)))
 
+    @as_text("processed_directory")
+    def semantic_index(
+        self, processed_directory: str = PROCESSED_DIRECTORY
+    ) -> None:
+        """Embed every indexed chunk."""
+        index, data = load_index(processed_directory)
+        fingerprint = hashlib.sha256(data).hexdigest()
+        total, new = build_vectors(index, processed_directory, fingerprint)
+        print(
+            f"Vectors for {total} chunks under {processed_directory}/ "
+            f"({new} embedded, {total - new} reused)"
+        )
+
+    @as_text("processed_directory")
+    def serve(
+        self,
+        port: int = 8000,
+        processed_directory: str = PROCESSED_DIRECTORY,
+    ) -> None:
+        """Serve /search and /answer on 127.0.0.1."""
+        _check_int("port", port, 0, 65535)
+        read_index_bytes(processed_directory)
+        with make_server(processed_directory, port) as server:
+            print(
+                f"Serving on http://{HOST}:{server.server_port}", flush=True
+            )
+            server.serve_forever()
+
 
 def main() -> None:
     """Run the CLI, turning failures into one-line messages."""
