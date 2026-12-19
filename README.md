@@ -63,3 +63,55 @@ Run from the same working directory each time. SpanScout stores relative file pa
 | Other files | Skips unsupported extensions, symlinked files, binary content, non-UTF-8 text and files over 2,000,000 bytes. |
 
 The scanner skips common build and environment directories. It does **not** apply your repository’s `.gitignore`. Choose the input directory deliberately, especially when a checkout contains private notes or generated text.
+
+## How retrieval works
+
+```mermaid
+flowchart TD
+    Files["Source files and docs"] --> Chunks["Split into source spans"]
+    Chunks --> Terms["Term counts and paths"]
+    Chunks --> Vectors["Optional MiniLM vectors"]
+    Terms --> BM["BM25"]
+    Vectors --> Dense["Cosine similarity"]
+    Query["Question"] --> BM
+    Query --> Dense
+    BM --> Rank["Choose a ranking or fuse both"]
+    Dense --> Rank
+    Rank --> Hits["Ranked file paths and spans"]
+    Hits --> Context["Read the original passages"]
+    Context --> Answer["Local Qwen answer"]
+```
+
+**Chunking.** The default `--max_chunk_size 2000` is a ceiling in characters. The splitter aims for 75% of the limit, or 1,500 characters by default. Shorter passages make small definitions easier to locate. Oversized lines are split, and whitespace-only spans are discarded.
+
+**Lexical search.** BM25 indexes words from the passage, its file path and its enclosing symbols or headings. A query for `check fresh` can match `check_fresh` because the tokenizer keeps compound identifiers and also indexes their parts. Ranking uses `k1 = 1.2` and `b = 0.75`. Ties are resolved by path and offset.
+
+**Semantic and hybrid search.** The optional [MiniLM model](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) embeds the path and passage together, truncating at 256 tokens. Semantic search compares normalized vectors. Hybrid search merges both rankings with reciprocal rank fusion.
+
+```bash
+# Using the quick-start index
+uv run python -m src semantic_index
+uv run python -m src search "How are search results combined?" --mode semantic
+uv run python -m src search "How are search results combined?" --mode hybrid
+```
+
+Rebuild vectors after changing the index. The command reuses unchanged vectors. If you use a custom `--processed_directory`, pass it to both `semantic_index` and the search commands.
+
+**Generation.** Qwen receives labeled snippets in ranking order, with a 3,072-token prompt budget and up to 200 new tokens. Some retrieved passages may fall outside the prompt. The model can misread a constant or invent a default value. Check the source before relying on an answer, especially for numbers, flags and configuration.
+
+## Command reference
+
+Run each command with `uv run python -m src`. Use `uv run python -m src search --help` for command-specific help.
+
+| Command | Purpose | Main options |
+| --- | --- | --- |
+| `index` | Build or refresh an index | `--raw_directory`, `--processed_directory`, `--max_chunk_size`, `--incremental` |
+| `search "query"` | Print ranked spans and save JSON | `--k 10`, `--mode bm25`, `--save_path`, `--cache` |
+| `answer "query"` | Generate an answer with sources | `--k 5`, `--mode bm25`, `--model_name`, `--save_path` |
+| `search_dataset` | Search a JSON question set | `--dataset_path`, `--save_directory`, `--k 10`, `--mode`, `--cache` |
+| `answer_dataset` | Generate answers from saved rankings | `--results_path`, `--raw_directory`, `--save_directory`, `--model_name` |
+| `evaluate` | Compare predictions with labeled source spans | `--results_path`, `--dataset_path` |
+| `semantic_index` | Build or refresh the vector index | `--processed_directory` |
+| `serve` | Start the local API | `--port 8000`, `--processed_directory` |
+
+The default corpus is `data/raw/` and the default index lives in `data/processed/`. Commands that load an index accept `--processed_directory`. Single-query JSON goes to `data/output/search_results/single/search.json` or `data/output/search_results_and_answer/single/answer.json`. Use `--save_path` to keep multiple runs.
