@@ -115,3 +115,53 @@ Run each command with `uv run python -m src`. Use `uv run python -m src search -
 | `serve` | Start the local API | `--port 8000`, `--processed_directory` |
 
 The default corpus is `data/raw/` and the default index lives in `data/processed/`. Commands that load an index accept `--processed_directory`. Single-query JSON goes to `data/output/search_results/single/search.json` or `data/output/search_results_and_answer/single/answer.json`. Use `--save_path` to keep multiple runs.
+
+## Batch search and evaluation
+
+To try a complete retrieval check on the quick-start index, save the following JSON as `data/example.json`. The source range is a label for evaluation. Search uses the question text.
+
+```json
+{
+  "rag_questions": [
+    {
+      "question_id": "fusion-1",
+      "question": "How does reciprocal rank fusion combine rankings?",
+      "sources": [
+        {
+          "file_path": "src/hybrid.py",
+          "first_character_index": 0,
+          "last_character_index": 898
+        }
+      ],
+      "answer": "It sums 1 / (60 + rank) across rankings for each result."
+    }
+  ]
+}
+```
+
+For unlabeled questions, omit both `sources` and `answer`. Keep unique, stable IDs when comparing results across runs.
+
+```bash
+uv run python -m src search_dataset --dataset_path data/example.json --save_directory data/output/hits --k 5
+uv run python -m src evaluate --results_path data/output/hits/example.json --dataset_path data/example.json
+uv run python -m src answer_dataset --results_path data/output/hits/example.json --raw_directory src --save_directory data/output/answers
+```
+
+Batch commands keep the input filename. Choose separate output directories for datasets with identical names. `answer_dataset` reads the saved spans directly, so regenerate search results if the source files change.
+
+## Local HTTP API
+
+Start the server in one terminal. In another, send a request against the quick-start index.
+
+```bash
+uv run python -m src serve --port 8000
+```
+
+```bash
+curl -s http://127.0.0.1:8000/health
+curl -s http://127.0.0.1:8000/search \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"Where is the cache stored?","k":3,"mode":"bm25"}'
+```
+
+`POST /search` returns `question` and `retrieved_sources`. `POST /answer` accepts the same payload and adds `answer`. The API accepts `k` from 0 to 100 and defaults to 5. The server listens on loopback and handles one request at a time. It has no authentication. Reindex changed files before asking about them and restart the server after refreshing vectors.
