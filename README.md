@@ -4,6 +4,7 @@
 
 SpanScout turns source files and documentation into a local search index. Every result includes a file path and the exact character range you can open to verify it. Search works without a language model. For a written answer, SpanScout passes the highest-ranked passages to Qwen on your CPU.
 
+[Quick start](#quick-start) · [Your own repository](#search-your-own-repository) · [HTTP API](#local-http-api) · [Benchmarks](#retrieval-benchmarks) · [Maintenance](#maintenance)
 
 ## Quick start
 
@@ -165,3 +166,46 @@ curl -s http://127.0.0.1:8000/search \
 ```
 
 `POST /search` returns `question` and `retrieved_sources`. `POST /answer` accepts the same payload and adds `answer`. The API accepts `k` from 0 to 100 and defaults to 5. The server listens on loopback and handles one request at a time. It has no authentication. Reindex changed files before asking about them and restart the server after refreshing vectors.
+
+## Retrieval benchmarks
+
+On a vLLM 0.10.1 snapshot, SpanScout indexed **1,969 files** into **18,864 chunks**. The table shows BM25 retrieval on 199 labeled questions with the default chunk setting. The corpus and labels are excluded from the source archive.
+
+| Dataset | Questions | Recall@1 | Recall@3 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Documentation | 100 | 70.0% | 88.0% | **91.0%** | 95.0% |
+| Python code | 99 | 61.6% | 78.8% | **88.9%** | 91.9% |
+
+A match requires the same file path and an intersection-over-union of at least 0.05 between the retrieved and reference spans. Each question scores the fraction of its labeled spans found in the first *k* results. The final score averages those fractions across labeled questions.
+
+These scores measure **source retrieval**. They say nothing about the accuracy of generated answers. The questions informed tuning, so performance on unfamiliar repositories may differ.
+
+| Retrieval mode | Docs recall@5 | Code recall@5 |
+| --- | ---: | ---: |
+| BM25 | 91.0% | 88.9% |
+| Semantic | 71.0% | 52.5% |
+| Hybrid | 89.0% | 77.8% |
+
+BM25 remains the default because it had the best recall on both sets and needs no embedding step. In the original CPU benchmark on an Intel Core i7-9750H with 32 GB RAM and Python 3.12, indexing took 16.4 seconds and searching both sets took about 11 seconds. Generating answers took 35–41 seconds per question on average.
+
+## Maintenance
+
+| Command | Effect |
+| --- | --- |
+| `make install` | Sync dependencies with uv. |
+| `make run ARGS="search 'check_fresh' --k 3"` | Run a CLI command. |
+| `make debug ARGS="search 'check_fresh'"` | Run under the Python debugger. |
+| `make lint` / `make lint-strict` | Run flake8 and mypy with standard or strict checks. |
+| `make clean` | Remove Python bytecode directories under `src/` and the local mypy cache. Keep the corpus, indexes, outputs and environment. |
+| `make archive` | Create a fresh `dist/spanscout.zip` with the project configuration, README and Python source. Requires the `zip` command. |
+
+- **Stale index** — rerun `index --incremental` with the original directories and chunk setting.
+- **Repeated searches** — enable `--cache` for the compiled BM25 index and saved rankings. Use only locally built index and cache files.
+- **Offline use** — install dependencies and download the desired models first. Set `HF_HUB_OFFLINE=1` for subsequent offline runs. Set `HF_HOME` before the first download to choose a cache directory.
+- **Sharing** — use `make archive` instead of compressing the working directory. Review the archive contents with `unzip -Z1 dist/spanscout.zip`.
+
+## Project notes
+
+The code is organized around [chunking](src/chunking.py), [indexing](src/indexer.py), [BM25 ranking](src/retrieval.py), [rank fusion](src/hybrid.py), [generation](src/generation.py) and [evaluation](src/evaluation.py). See [the CLI](src/cli.py) and [HTTP service](src/api.py) for entry points.
+
+The original implementation, automated checks and benchmark workflow were developed with Claude Code. The public packaging and documentation were revised with ChatGPT.
